@@ -132,14 +132,22 @@ export function interpret(q: string, scope: Filters = {}, prev?: Plan): Plan {
     )
   )
     throw new Error('仅支持样例企业两周内的只读经营分析。')
-  const filters = { ...scope }
+  const filters: Filters = /全店|全部门店|所有门店/.test(q) ? {} : { ...scope }
+  const mentioned: Filters = {}
   for (const key of dims) {
-    const item = choices(key).find((v) => q.includes(v))
-    if (item) filters[key] = item
+    const values = choices(key)
+    let candidates = values.filter((name) => q.includes(name))
+    if (!candidates.length && key === 'store')
+      candidates = values.filter((name) => q.includes(name.replace(/店$/, '')))
+    if (!candidates.length && key === 'product' && !mentioned.category)
+      candidates = values.filter((name) => q.includes(name.slice(-2)))
+    if (candidates.length > 1)
+      throw new Error('请每次指定一个' + dimensions[key] + '，或查看该维度的完整排行。')
+    if (candidates[0]) mentioned[key] = candidates[0]
   }
-  if (filters.store && q.includes(filters.store) && !q.includes(filters.region ?? '__'))
-    delete filters.region
-  if (filters.product && q.includes(filters.product)) delete filters.category
+  if (mentioned.store) delete filters.region
+  if (mentioned.product) delete filters.category
+  Object.assign(filters, mentioned)
   const reason =
     /毛利|利润/.test(q) && /为什么|原因|拆解|归因|改善|下滑|反而|利润桥/.test(q) && !/率|排名/.test(q)
   const dim = dimWords.find(([r]) => r.test(q))?.[1]

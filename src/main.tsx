@@ -585,7 +585,8 @@ function App() {
               <ArrowUpRight size={14} />
             </button>
           )}
-          <div className="scrolltable">
+          <p className="swipeHint">左右滑动查看全部指标</p>
+          <div className="scrolltable" tabIndex={0} aria-label="经营明细表">
             <table>
               <thead>
                 <tr>

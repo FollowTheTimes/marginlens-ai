@@ -667,6 +667,9 @@ td button:hover {
 .scrolltable {
   overflow: auto;
 }
+.swipeHint {
+  display: none;
+}
 table {
   width: 100%;
   border-collapse: collapse;
@@ -973,6 +976,25 @@ pre {
   }
 }
 @media (max-width: 730px) {
+  .swipeHint {
+    display: block;
+    color: #77756d;
+    font-size: 11px;
+    margin: 0 0 10px;
+    text-align: right;
+  }
+  .distribution :is(th, td):first-child {
+    position: sticky;
+    left: 0;
+    box-shadow: 4px 0 5px -4px #29282433;
+  }
+  .distribution td:first-child {
+    background: var(--bg);
+  }
+  .distribution .scrolltable {
+    mask-image: linear-gradient(to left, transparent, black 16px);
+    padding-right: 16px;
+  }
   .wrap {
     width: 91vw;
   }
