@@ -83,3 +83,57 @@ def test_ranking_can_start_with_lowest():
     high = run(Plan(metric="profit", group="store", period="previous"))
     assert low["rows"][0]["amount"] == high["rows"][-1]["amount"]
     assert "3 ASC" in low["sql"]
+
+
+async def test_model_cannot_rename_amount_or_invent_figures(monkeypatch):
+    from backend import cloud, query
+
+    calls = []
+
+    async def model(*args, tool=None, **kwargs):
+        if tool and tool["name"] == "retail_analysis":
+            calls.append(tool["name"])
+            return {
+                "supported": True,
+                "metric": "profit",
+                "action": "bridge",
+                "period": "both",
+                "group": "all",
+                "filters": {},
+            }, {"total_tokens": 10}
+        if tool and tool["name"] == "choose_action":
+            calls.append(tool["name"])
+            return {"focus": "discount", "explanation": "销售额为26,400元"}, {"total_tokens": 5}
+        return "销售额为26,400元", {}
+
+    monkeypatch.setattr(cloud, "chat", model)
+    result = await query.analyze(query.Question(q="为什么销售增长，毛利下降？"))
+    assert "销售额 ¥102,600（+8%）" in result["text"]
+    assert "毛利 ¥26,400（-12%）" in result["text"]
+    assert all(x in result["text"] for x in ["-3,600", "+20,000", "-12,400", "-11,200", "1,800"])
+    assert calls == ["retail_analysis", "choose_action"] and result["tokens"] == 15
+
+
+@pytest.mark.parametrize(
+    "params, fact",
+    [
+        ({"metric": "orders", "period": "current"}, "本周订单量为 2,400 单"),
+        ({"metric": "rate"}, "-5.85 个百分点"),
+        (
+            {"metric": "profit", "group": "store", "period": "previous", "ascending": True},
+            "新街口店毛利最低为 1,998.77 元",
+        ),
+        ({"metric": "sales", "filters": {"product": "旅行水瓶"}, "period": "current"}, "6,241.06 元"),
+    ],
+)
+def test_fact_labels_and_units(params, fact):
+    from backend.query import describe
+
+    plan = Plan(**params)
+    assert fact in describe(plan, run(plan)["rows"])
+
+
+def test_daily_inventory_is_not_supported():
+    with TestClient(app) as c:
+        response = c.post("/api/query", json={"metric": "stock", "action": "trend"})
+        assert response.status_code == 422 and "期末" in response.json()["detail"]

@@ -91,12 +91,93 @@ def compile_plan(plan):
 
 
 def run(plan):
+    if plan.metric == "stock" and plan.action == "trend":
+        raise HTTPException(422, "库存只提供每周期末快照，无法生成每日趋势")
     sql, args = compile_plan(plan)
     with closing(database()) as db:
         result = db.execute(sql, args)
         cols = [d[0] for d in result.description]
         rows = [dict(zip(cols, row)) for row in result.fetchall()]
     return dict(sql=sql, args=args, rows=rows, plan=plan.model_dump())
+
+
+def number(value, signed=False):
+    return (f"{value:+,.2f}" if signed else f"{value:,.2f}").rstrip("0").rstrip(".")
+
+
+def growth(now, prior):
+    return number((now - prior) * 100 / abs(prior), True) + "%" if prior else "无上周基数"
+
+
+async def bridge(rows):
+    if len(rows) != 2 or [r["period"] for r in rows] != [1, 0]:
+        raise HTTPException(422, "该范围缺少可比的两周数据")
+    current, previous = rows
+    sales = current["gross"] - current["discount_total"]
+    base = previous["gross"] - previous["discount_total"]
+    profit, prior = current["amount"], previous["amount"]
+    effects = {
+        "标价": current["gross"] - previous["gross"],
+        "优惠": previous["discount_total"] - current["discount_total"],
+        "成本": previous["costs"] - current["costs"],
+    }
+    fact = (
+        f"销售额 ¥{number(sales)}（{growth(sales, base)}），毛利 ¥{number(profit)}（{growth(profit, prior)}）。"
+        f"毛利变动 {number(profit - prior, True)} 元。分项贡献为"
+        + "、".join(f"{k} {number(v, True)}" for k, v in effects.items())
+        + " 元。"
+    )
+    actions = {
+        "cost": "建议按品类核对单位成本及采购变化。",
+        "mix": "建议下钻门店，对比商品结构和销量变化。",
+    }
+    if current["promo_count"]:
+        actions["discount"] = f"建议先对 {current['promo_count']:,} 笔活动订单试算减少优惠的影响。"
+    # The model selects a permitted next step. Numeric claims always come from the ledger.
+    obj, usage = await cloud.chat(
+        "根据毛利贡献选择一项最优先验证的经营措施。负贡献表示拖累毛利。仅从候选措施中选择。",
+        json.dumps({"毛利贡献（元）": effects, "候选措施": actions}, ensure_ascii=False),
+        tool={
+            "name": "choose_action",
+            "description": "选择一项后续分析",
+            "parameters": {
+                "type": "object",
+                "properties": {"focus": {"type": "string", "enum": list(actions)}},
+                "required": ["focus"],
+            },
+        },
+    )
+    focus = obj.get("focus") if isinstance(obj, dict) else None
+    if not isinstance(focus, str) or focus not in actions:
+        raise HTTPException(502, "模型未返回可用的经营措施，请重试")
+    return fact + actions[focus], usage
+
+
+def describe(plan, rows):
+    metric = METRICS[plan.metric]
+    title, unit = metric["name"], metric["unit"]
+    extreme = "最低" if plan.ascending else "最高"
+    if plan.action == "trend":
+        best = (min if plan.ascending else max)(rows, key=lambda r: r["amount"])
+        return f"所选周期内，11 月 {best['segment']} 日的{title}{extreme}，为 {number(best['amount'])} {unit}。"
+    results = []
+    for period, when in ((1, "本周"), (0, "上周")):
+        part = [r for r in rows if r["period"] == period]
+        if not part:
+            continue
+        first = part[0]
+        label = "" if plan.group == "all" else first["segment"]
+        qualifier = extreme if len(part) > 1 else ""
+        results.append(f"{when}{label}{title}{qualifier}为 {number(first['amount'])} {unit}")
+    if len(rows) == 2 and plan.group == "all":
+        current, prior = [r["amount"] for r in rows]
+        change = (
+            number(current - prior, True) + " 个百分点"
+            if plan.metric == "rate"
+            else growth(current, prior)
+        )
+        results.append("环比 " + change)
+    return "，".join(results) + "。"
 
 
 async def analyze(body):
@@ -145,30 +226,17 @@ async def analyze(body):
     try:
         plan = Plan.model_validate(obj)
         plan.filters = {**body.filters, **plan.filters}
-        if plan.metric == "stock" and plan.action == "trend":
-            raise HTTPException(422, "库存只提供每周期末快照，无法生成每日趋势")
+        if plan.action == "bridge":
+            plan.metric, plan.period, plan.group = "profit", "both", "all"
     except ValidationError:
         raise HTTPException(422, "没有识别到有效的指标或门店，请重新描述问题") from None
     data = run(plan)
     if not data["rows"]:
         raise HTTPException(422, "当前筛选没有匹配的交易记录")
-    statement, second = await cloud.chat(
-        "你是零售分析师。用简洁中文直接回答问题，控制在150字内，不用 Markdown，不重复问题。"
-        "数据源单位为元、单、件或百分数。period=1 本周，0 上周。毛利=标价-优惠-成本。"
-        "根据本次查询事实解释，不虚构原因、样本或数字。把建议和事实区分开。不要输出代码。",
-        json.dumps(
-            {
-                "问题": body.q,
-                "指标": allowed[plan.metric],
-                "筛选": plan.filters,
-                "结果": data["rows"]
-                if plan.action == "bridge"
-                else [{k: r[k] for k in ("period", "segment", "amount")} for r in data["rows"]],
-            },
-            ensure_ascii=False,
-        ),
-        limit=520,
-    )
+    if plan.action == "bridge":
+        statement, second = await bridge(data["rows"])
+    else:
+        statement, second = describe(plan, data["rows"]), {}
     return {
         **data,
         "text": statement,

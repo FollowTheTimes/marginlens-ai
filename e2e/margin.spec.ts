@@ -7,6 +7,8 @@ test('offline data, SQL engine, bound filters, forecast and export', async ({ pa
   await expect(page.getByText('DuckDB-Wasm', { exact: true })).toBeVisible({ timeout: 30000 })
   await page.locator('.question').click()
   await expect(page.locator('.insight')).toContainText('3,600', { timeout: 15000 })
+  await expect(page.locator('.insight p')).toContainText('销售额 ¥102,600（+8%），毛利 ¥26,400（-12%）')
+  await expect(page.locator('.insight p')).toContainText('优惠 -12,400、成本 -11,200')
   await page.locator('.analysttop button').click()
   await expect(page.locator('pre')).toContainText('FROM orders')
   await expect(page.locator('.sheet table')).toContainText('26,400')

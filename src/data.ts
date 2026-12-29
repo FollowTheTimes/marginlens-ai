@@ -212,23 +212,36 @@ export function describe(plan: Plan, rows: Row[]) {
     name = catalog[plan.metric].name
   const prefix = first.period ? '本周' : '上周'
   if (plan.action === 'bridge' && rows.length === 2) {
-    const diff = first.amount - last.amount,
-      price = first.gross - last.gross,
-      coupon = first.discount_total - last.discount_total,
-      cost = first.costs - last.costs
+    const sales = first.gross - first.discount_total
+    const change = (a: number, b: number) => (b ? sign(growth(a, b)) + '%' : '无上周基数')
+    const promo = last.discount_total - first.discount_total,
+      cost = last.costs - first.costs
+    const suggestion =
+      first.promo_count && promo < Math.min(cost, 0)
+        ? '建议先对 ' + fmt(first.promo_count) + ' 笔活动订单试算减少优惠的影响。'
+        : cost < 0
+          ? '建议按品类核对单位成本及采购变化。'
+          : '建议下钻门店，对比商品结构和销量变化。'
     return (
-      '毛利较上周' +
-      (diff < 0 ? '减少' : '增加') +
-      money(Math.abs(diff)) +
-      '。标价销售总额变化 ' +
-      sign(price) +
-      ' 元，优惠变化 ' +
-      sign(coupon) +
-      ' 元，成本变化 ' +
+      '销售额 ' +
+      money(sales) +
+      '（' +
+      change(sales, last.gross - last.discount_total) +
+      '），毛利 ' +
+      money(first.amount) +
+      '（' +
+      change(first.amount, last.amount) +
+      '）。' +
+      '毛利变动 ' +
+      sign(first.amount - last.amount) +
+      ' 元。分项贡献为标价 ' +
+      sign(first.gross - last.gross) +
+      '、优惠 ' +
+      sign(promo) +
+      '、成本 ' +
       sign(cost) +
-      ' 元。可优先检查 ' +
-      fmt(first.promo_count) +
-      ' 笔活动订单的折扣力度。'
+      ' 元。' +
+      suggestion
     )
   }
   if (plan.action === 'trend') {
@@ -270,8 +283,10 @@ export function describe(plan: Plan, rows: Row[]) {
       ? '，上周为 ' +
         units(last.amount, plan.metric) +
         '，环比 ' +
-        sign(growth(first.amount, last.amount), 1) +
-        '%。'
+        (plan.metric === 'rate'
+          ? sign(first.amount - last.amount) + ' 个百分点'
+          : sign(growth(first.amount, last.amount), 1) + '%') +
+        '。'
       : '。')
   )
 }
